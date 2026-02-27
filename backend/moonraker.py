@@ -4,6 +4,7 @@ import json
 import logging
 from typing import Callable, Awaitable
 import websockets
+import websockets.exceptions
 from backend.state import StateStore
 
 logger = logging.getLogger(__name__)
@@ -26,33 +27,54 @@ class MoonrakerClient:
     ):
         self.printer_id = printer_id
         # Convert http:// to ws:// if needed
-        self.url = url.replace("http://", "ws://").replace("https://", "wss://") + "/websocket"
+        url = url.replace("http://", "ws://").replace("https://", "wss://")
+        # Avoid doubling /websocket if already present
+        if not url.endswith("/websocket"):
+            url = url + "/websocket"
+        self.url = url
         self.store = store
         self.on_change = on_change
         self._running = False
+        self._ws = None
 
     async def run(self) -> None:
         """Run forever with exponential backoff reconnection."""
         self._running = True
         delay = 2
         while self._running:
-            await self.connect_once()
+            success = await self.connect_once()
             if self._running:
-                logger.info(f"{self.printer_id}: reconnecting in {delay}s")
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, 60)
+                if success:
+                    # Successful connection — reset backoff
+                    delay = 2
+                else:
+                    logger.info(f"{self.printer_id}: reconnecting in {delay}s")
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, 60)
 
-    async def connect_once(self) -> None:
+    async def connect_once(self) -> bool:
+        """Attempt one connection. Returns True if the connection was established
+        (even if it later dropped), False if the initial connection failed."""
         try:
             async with websockets.connect(self.url, open_timeout=5) as ws:
+                self._ws = ws
                 logger.info(f"{self.printer_id}: connected")
                 await self._subscribe(ws)
                 async for message in ws:
                     await self._handle_message(message)
-        except Exception as e:
+                return True
+        except (websockets.exceptions.WebSocketException, OSError, asyncio.TimeoutError) as e:
             logger.warning(f"{self.printer_id}: connection error: {e}")
             self.store.mark_offline(self.printer_id)
             await self.on_change(self.printer_id)
+            return False
+        except Exception:
+            logger.exception(f"{self.printer_id}: unexpected error in connect_once")
+            self.store.mark_offline(self.printer_id)
+            await self.on_change(self.printer_id)
+            return False
+        finally:
+            self._ws = None
 
     async def _subscribe(self, ws) -> None:
         payload = {
@@ -91,3 +113,5 @@ class MoonrakerClient:
 
     def stop(self) -> None:
         self._running = False
+        if self._ws is not None:
+            asyncio.create_task(self._ws.close())
