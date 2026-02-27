@@ -47,3 +47,51 @@ async def test_no_alert_when_no_transition():
     state = PrinterState(id="p1", name="P1", status=PrinterStatus.PRINTING)
     await bot.on_state_change(state, state)
     bot._send.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_alert_sent_on_print_error():
+    bot = AlertBot(bot_token="fake", chat_id="123")
+    bot._send = AsyncMock()
+
+    prev = PrinterState(id="p1", name="Ender 7", status=PrinterStatus.PRINTING, filename="vase.gcode")
+    curr = PrinterState(id="p1", name="Ender 7", status=PrinterStatus.ERROR, filename="vase.gcode")
+    await bot.on_state_change(prev, curr)
+
+    bot._send.assert_called_once()
+    assert "Ender 7" in bot._send.call_args[0][0]
+
+@pytest.mark.asyncio
+async def test_alert_sent_on_printer_reconnected():
+    bot = AlertBot(bot_token="fake", chat_id="123")
+    bot._send = AsyncMock()
+
+    prev = PrinterState(id="p1", name="Ender 7", status=PrinterStatus.OFFLINE)
+    curr = PrinterState(id="p1", name="Ender 7", status=PrinterStatus.IDLE)
+    await bot.on_state_change(prev, curr)
+
+    bot._send.assert_called_once()
+    assert "Ender 7" in bot._send.call_args[0][0]
+
+@pytest.mark.asyncio
+async def test_quiet_hours_suppresses_print_complete():
+    bot = AlertBot(bot_token="fake", chat_id="123", quiet_start="23:00", quiet_end="07:00")
+    bot._send = AsyncMock()
+
+    with patch("backend.telegram_bot.is_quiet_hours", return_value=True):
+        prev = PrinterState(id="p1", name="P1", status=PrinterStatus.PRINTING, filename="x.gcode")
+        curr = PrinterState(id="p1", name="P1", status=PrinterStatus.IDLE, filename="x.gcode")
+        await bot.on_state_change(prev, curr)
+
+    bot._send.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_quiet_hours_does_not_suppress_error():
+    bot = AlertBot(bot_token="fake", chat_id="123", quiet_start="23:00", quiet_end="07:00")
+    bot._send = AsyncMock()
+
+    with patch("backend.telegram_bot.is_quiet_hours", return_value=True):
+        prev = PrinterState(id="p1", name="P1", status=PrinterStatus.PRINTING, filename="x.gcode")
+        curr = PrinterState(id="p1", name="P1", status=PrinterStatus.ERROR, filename="x.gcode")
+        await bot.on_state_change(prev, curr)
+
+    bot._send.assert_called_once()

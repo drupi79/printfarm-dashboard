@@ -26,9 +26,12 @@ class AlertBot:
 
     async def _send(self, message: str) -> None:
         if self._bot:
-            await self._bot.send_message(chat_id=self.chat_id, text=message)
+            try:
+                await self._bot.send_message(chat_id=self.chat_id, text=message)
+            except Exception as e:
+                logger.error("Telegram send failed: %s", e)
         else:
-            logger.info(f"[TELEGRAM] {message}")
+            logger.info("[TELEGRAM] %s", message)
 
     def _in_quiet_hours(self) -> bool:
         if not self.quiet_start or not self.quiet_end:
@@ -42,7 +45,8 @@ class AlertBot:
         # Print complete: was printing/paused, now idle
         if prev.status in (PrinterStatus.PRINTING, PrinterStatus.PAUSED) and curr.status == PrinterStatus.IDLE:
             mins = int(prev.print_duration / 60)
-            msg = f"✅ {curr.name} — `{prev.filename}` done ({mins}m)"
+            filename = curr.filename or prev.filename
+            msg = f"✅ {curr.name} — `{filename}` done ({mins}m)"
             suppress = True  # suppress in quiet hours
 
         # Print failed
