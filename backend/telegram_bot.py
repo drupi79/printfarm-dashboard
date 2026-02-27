@@ -18,7 +18,7 @@ def is_quiet_hours(start: str, end: str, current: time | None = None) -> bool:
 
 
 class AlertBot:
-    def __init__(self, bot_token: str, chat_id: str, quiet_start: str = None, quiet_end: str = None):
+    def __init__(self, bot_token: str, chat_id: str, quiet_start: str | None = None, quiet_end: str | None = None):
         self.chat_id = chat_id
         self.quiet_start = quiet_start
         self.quiet_end = quiet_end

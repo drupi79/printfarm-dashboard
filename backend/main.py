@@ -1,15 +1,16 @@
 # backend/main.py
 import asyncio
+import httpx
 import logging
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Body
 from fastapi.middleware.cors import CORSMiddleware
 
-from backend.config import load_config
+from backend.config import load_config, PrinterConfig
 from backend.moonraker import MoonrakerClient
 from backend.state import StateStore, PrinterState
 from backend.telegram_bot import AlertBot
@@ -40,17 +41,29 @@ class ConnectionManager:
             self.active.remove(ws)
 
 
-def create_app(store: StateStore, clients: list, alert_bot: Optional[AlertBot]) -> FastAPI:
+def create_app(
+    store: StateStore,
+    printer_configs: list[PrinterConfig],
+    alert_bot: Optional[AlertBot],
+) -> FastAPI:
     manager = ConnectionManager()
     prev_states: dict[str, PrinterState] = {}
+    clients: list[MoonrakerClient] = []
 
     async def on_printer_change(printer_id: str):
         curr = store.get(printer_id)
+        if curr is None:
+            return
         prev = prev_states.get(printer_id)
         if prev and alert_bot:
             await alert_bot.on_state_change(prev, curr)
         prev_states[printer_id] = deepcopy(curr)
         await manager.broadcast({"type": "update", "printer": curr.to_dict()})
+
+    # Build clients here with the real callback
+    for pc in printer_configs:
+        client = MoonrakerClient(pc.id, pc.moonraker_url, store, on_change=on_printer_change)
+        clients.append(client)
 
     app = FastAPI(title="Printfarm Dashboard")
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -64,8 +77,7 @@ def create_app(store: StateStore, clients: list, alert_bot: Optional[AlertBot]) 
         return [p.to_dict() for p in store.get_all()]
 
     @app.post("/api/printers/{printer_id}/command")
-    async def send_command(printer_id: str, body: dict):
-        import httpx
+    async def send_command(printer_id: str, body: dict = Body(...)):
         client_map = {c.printer_id: c for c in clients}
         if printer_id not in client_map:
             raise HTTPException(status_code=404, detail="Printer not found")
@@ -78,12 +90,13 @@ def create_app(store: StateStore, clients: list, alert_bot: Optional[AlertBot]) 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket):
         await manager.connect(ws)
-        # Send full snapshot on connect
-        await ws.send_json({"type": "snapshot", "printers": [p.to_dict() for p in store.get_all()]})
         try:
+            await ws.send_json({"type": "snapshot", "printers": [p.to_dict() for p in store.get_all()]})
             while True:
                 await ws.receive_text()  # keep-alive / ping handling
         except WebSocketDisconnect:
+            pass
+        finally:
             manager.disconnect(ws)
 
     return app
@@ -92,7 +105,6 @@ def create_app(store: StateStore, clients: list, alert_bot: Optional[AlertBot]) 
 def build_app_from_config(config_path: Path = Path("printers.yaml")) -> FastAPI:
     config = load_config(config_path)
     store = StateStore()
-    clients = []
     alert_bot = None
 
     if config.telegram:
@@ -104,16 +116,10 @@ def build_app_from_config(config_path: Path = Path("printers.yaml")) -> FastAPI:
             quiet_end=qh.end if qh else None,
         )
 
-    # Placeholder on_change; replaced after app creation via closure
-    async def on_change(printer_id: str):
-        pass
-
     for printer in config.printers:
         store.add_printer(printer.id, printer.name)
-        client = MoonrakerClient(printer.id, printer.moonraker_url, store, on_change=on_change)
-        clients.append(client)
 
-    app = create_app(store, clients, alert_bot)
+    app = create_app(store, config.printers, alert_bot)
     return app
 
 

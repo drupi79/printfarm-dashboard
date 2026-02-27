@@ -1,5 +1,8 @@
+import logging
 from dataclasses import dataclass, field
 from enum import Enum
+
+logger = logging.getLogger(__name__)
 
 class PrinterStatus(str, Enum):
     PRINTING = "printing"
@@ -79,15 +82,21 @@ class StateStore:
     def add_printer(self, id: str, name: str) -> None:
         self._states[id] = PrinterState(id=id, name=name)
 
-    def merge(self, printer_id: str, data: dict) -> PrinterState:
+    def merge(self, printer_id: str, data: dict) -> PrinterState | None:
+        if printer_id not in self._states:
+            logger.warning("merge called for unknown printer_id: %s", printer_id)
+            return None
         self._states[printer_id].merge(data)
         return self._states[printer_id]
 
     def mark_offline(self, printer_id: str) -> None:
+        if printer_id not in self._states:
+            logger.warning("mark_offline called for unknown printer_id: %s", printer_id)
+            return
         self._states[printer_id].status = PrinterStatus.OFFLINE
 
-    def get(self, printer_id: str) -> PrinterState:
-        return self._states[printer_id]
+    def get(self, printer_id: str) -> PrinterState | None:
+        return self._states.get(printer_id)
 
     def get_all(self) -> list[PrinterState]:
         return list(self._states.values())

@@ -36,6 +36,7 @@ class MoonrakerClient:
         self.on_change = on_change
         self._running = False
         self._ws = None
+        self._close_task: asyncio.Task | None = None
 
     async def run(self) -> None:
         """Run forever with exponential backoff reconnection."""
@@ -114,4 +115,4 @@ class MoonrakerClient:
     def stop(self) -> None:
         self._running = False
         if self._ws is not None:
-            asyncio.create_task(self._ws.close())
+            self._close_task = asyncio.create_task(self._ws.close())
